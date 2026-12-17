@@ -662,7 +662,7 @@ async function _controlloPeriodico() {
 // "messaggi::nome::<corso>::<nome>" (al corsista, su qualunque dispositivo lavori), "messaggi::<dispositivo>" (versione
 // precedente, ancora letta) e "messaggiCorso::<corso>", che i corsisti possono leggere ma non scrivere. Ogni messaggio
 // ha un id: il dispositivo lo mostra una volta sola e ricorda quelli già letti.
-const VERSIONE_PROGRAMMA = '2026-11-16';
+const VERSIONE_PROGRAMMA = '2026-12-17';
 const MESSAGGI_OGNI_MS = 30000;
 function _chiaveMsgNome(corso, utente) { return 'messaggi::nome::' + corso + '::' + _shardDi(utente); }
 let _timerMessaggi = null;
@@ -1157,6 +1157,17 @@ async function migraDatiLegacySeNecessario() {
 
 // ============ STATE ============
 let currentUser = null;
+
+// ===== Modalità negozio (per corso, interruttore nel Pannello docente: impostazioni.negozio) =====
+// Come SAP Retail: tipo materiale HAWA "Merce commerciale" (si compra e si rivende, niente produzione),
+// ubicazioni con area Riserva (piani alti) / Self-service (piani bassi), vendita alla cassa con movimento 251.
+let negozioAttivo = false;
+const TIPO_LABEL = { MP:'Materia Prima', PF:'Prodotto Finito', HAWA:'Merce commerciale' };
+function tipoLabel(t) { return TIPO_LABEL[t] || TIPO_LABEL.PF; }
+function acquistabile(m) { return !!m && (m.tipo === 'MP' || m.tipo === 'HAWA'); }
+function vendibile(m) { return !!m && (m.tipo === 'PF' || m.tipo === 'HAWA'); }
+const AREE_UBICAZIONE = { RISERVA: 'Riserva (piani alti)', SELFSERVICE: 'Self-service (piani bassi)' };
+function areaUbicazione(codice) { const l = locazioni.find(x => x.codice === codice); return l && l.area ? l.area : ''; }
 let screen = "easy"; // easy | MM01 | MM03 | XK01 | XD01 | CS01
 let statusMsg = "";
 let statusIsErr = false;
@@ -1905,7 +1916,7 @@ function _htmlCorsi({ corsiRegistrati, stat, impostazioni, nonRegistrati }) {
         <td class="num">${st.partecipanti}</td>
         <td class="num">${st.attivi ? `<span class="doc-pill verde">${st.attivi} online</span>` : ''}${st.attivi24 ? `<div class="doc-sub">${st.attivi24} nelle 24h</div>` : (st.attivi ? '' : '<span class="doc-sub">—</span>')}</td>
         <td>${st.agg ? _fmtTempo(Date.parse(st.agg)) : '—'}<div class="doc-sub">${st.chiavi} chiavi</div></td>
-        <td><span class="print-btn doc-giacneg" data-corso="${_h(c.codice)}" style="color:${imp.giacenzaNegativa ? '#a83232' : '#1a6b2e'};" title="Interruttore generale (livello stabilimento): vale solo per i materiali con flag 'Giacenza negativa ammessa' in MM02">${imp.giacenzaNegativa ? 'CONSENTITA' : 'bloccata'}</span></td>
+        <td><span class="print-btn doc-giacneg" data-corso="${_h(c.codice)}" style="color:${imp.giacenzaNegativa ? '#a83232' : '#1a6b2e'};" title="Interruttore generale (livello stabilimento): vale solo per i materiali con flag 'Giacenza negativa ammessa' in MM02">${imp.giacenzaNegativa ? 'CONSENTITA' : 'bloccata'}</span><div style="margin-top:3px;"><span class="print-btn doc-negozio" data-corso="${_h(c.codice)}" style="color:${imp.negozio ? '#1a4e8c' : '#8a8a80'};" title="Modalità negozio (SAP Retail): merce commerciale HAWA, ubicazioni Riserva/Self-service, vendita alla cassa 251">🛒 negozio: ${imp.negozio ? 'SÌ' : 'no'}</span></div></td>
         <td class="doc-azioni">
           <span class="print-btn doc-part" data-corso="${_h(c.codice)}">👥 ${part ? 'chiudi' : 'partecipanti'}</span>
           <span class="print-btn doc-backup" data-corso="${_h(c.codice)}">📥 backup</span>
@@ -2235,6 +2246,13 @@ function _collegaPannelloDocente() {
     imp.giacenzaNegativa = !imp.giacenzaNegativa;
     await setRaw('corso_' + cod + '::impostazioni', imp);
     _docMsg(`Corso ${cod}: giacenza negativa ${imp.giacenzaNegativa ? 'CONSENTITA' : 'bloccata'}.`);
+  }));
+  tutti('.doc-negozio', el => _docEsegui(async () => {
+    const cod = el.dataset.corso;
+    const imp = { ...(await leggiImpostazioniCorso(cod)) };
+    imp.negozio = !imp.negozio;
+    await setRaw('corso_' + cod + '::impostazioni', imp);
+    _docMsg(`Corso ${cod}: modalità negozio ${imp.negozio ? 'ATTIVA' : 'spenta'}. I corsisti devono ricaricare la pagina.`);
   }));
   tutti('.doc-part', el => _docEsegui(async () => {
     const cod = el.dataset.corso;
@@ -2607,6 +2625,7 @@ async function aggiornaDatiCondivisi(forza) {
     movimentazioni = await loadList('movimentazioni');
     erroriMovimenti = await loadList('erroriMovimenti');
     preferiti = await loadList('preferiti', false);
+    negozioAttivo = !!(await leggiImpostazioniCorso(currentCorso)).negozio;
     const { out } = normalizzaOrdiniVendita(ordiniVendita);
     ordiniVendita = out;
   } catch (e) { /* in caso di errore di rete si continua con i dati già presenti */ }
@@ -3242,7 +3261,7 @@ function stampaMovimentoRicevimento(movimentoNumero) {
 
 // ============ VA01 ============
 function renderVA01(el) {
-  const prodottiFiniti = materiali.filter(m => m.tipo === 'PF');
+  const prodottiFiniti = materiali.filter(m => vendibile(m));
   const tabsVA01 = [{key:'testata', label:'① Cliente'}, {key:'posizioni', label:'② Posizioni'}];
   el.innerHTML = `
     <div class="actionrow">
@@ -4055,7 +4074,7 @@ function renderAssegnazione(el) {
 
 // ============ Associazione Materiale -> Fornitori abituali ============
 function renderAssocMatFor(el) {
-  const materiePrime = materiali.filter(m => m.tipo === 'MP');
+  const materiePrime = materiali.filter(m => acquistabile(m));
   const fornSelezionati = draftAssocMatFor.fornitori;
 
   el.innerHTML = `
@@ -4322,7 +4341,7 @@ function passaPianificatore(m, filtro) {
   if (!filtro || !filtro.length) return true;
   return m.pianificatore ? filtro.includes(m.pianificatore) : filtro.includes(PIAN_SENZA);
 }
-function pianificatoriInUso() { return [...new Set(materiali.filter(m => m.tipo === 'MP').map(m => m.pianificatore).filter(Boolean))].sort(); }
+function pianificatoriInUso() { return [...new Set(materiali.filter(m => acquistabile(m)).map(m => m.pianificatore).filter(Boolean))].sort(); }
 function pianificatoreFiltroHTML(draft) {
   const sel = draft.pianificatori || [];
   const chk = (v) => `<label style="display:inline-block;margin:2px 14px 2px 0;font-size:11.5px;"><input type="checkbox" class="md-pian" value="${v}" ${sel.includes(v) ? 'checked' : ''}> ${v}</label>`;
@@ -4336,7 +4355,7 @@ function collegaPianificatoreFiltro(draft, dopo) {
   }));
 }
 function materialiInScopoMRP(codice, pianificatori) {
-  const mps = materiali.filter(m => m.tipo === 'MP');
+  const mps = materiali.filter(m => acquistabile(m));
   return codice ? mps.filter(m => m.codice === codice) : mps.filter(m => mrpParam(m).tipo !== 'ND' && passaPianificatore(m, pianificatori));
 }
 async function calcolaRisultatiMRP(codice, modalita, pianificatori) {
@@ -4352,7 +4371,7 @@ async function calcolaRisultatiMRP(codice, modalita, pianificatori) {
   const set = new Set(esclusi);
   // Materie prime NON pianificate (tipo MRP ND): senza un materiale scelto vengono escluse dal calcolo, ma si elencano
   // comunque nel risultato per mostrare che l'esclusione è voluta e non una dimenticanza.
-  const nonPianificati = codice ? [] : materiali.filter(m => m.tipo === 'MP' && mrpParam(m).tipo === 'ND' && passaPianificatore(m, pianificatori)).map(m => m.codice);
+  const nonPianificati = codice ? [] : materiali.filter(m => acquistabile(m) && mrpParam(m).tipo === 'ND' && passaPianificatore(m, pianificatori)).map(m => m.codice);
   return { codice, modalita, esclusi, pianificatori: codice ? [] : (pianificatori || []), risultati: scope.map(mp => pianificaMRP(mp, set)), nonPianificati, salvato: false };
 }
 // MD02: MRP multilivello su un prodotto finito. Livello 1: il fabbisogno del prodotto (ordini di vendita residui, al netto di
@@ -4405,7 +4424,7 @@ async function calcolaRisultatiMD02(pfCodice, modalita) {
       esplodiFabbisogno(pfCodice, mancante, r.data, rif, 2, [pfCodice]);
     }
   });
-  const scope = materiali.filter(m => m.tipo === 'MP' && codiciMP.has(m.codice) && mrpParam(m).tipo !== 'ND');
+  const scope = materiali.filter(m => acquistabile(m) && codiciMP.has(m.codice) && mrpParam(m).tipo !== 'ND');
   const codici = new Set(scope.map(m => m.codice));
   const esclusi = (modalita === '3')
     ? richiesteAcquisto.filter(r => r.stato === 'aperta' && r.origine === 'MD01/MRP' && r.creatoDa === currentUser && codici.has(r.materiale)).map(r => r.numero)
@@ -4584,7 +4603,7 @@ function renderMD01(el) {
     ${d.risultato ? htmlRisultatiMRP(d.risultato) : ''}
   `;
   collegaPianificatoreFiltro(d, () => { d.risultato = null; renderScreenContent(); });
-  collegaF4('f-materiale-md01', 'Cerca materia prima', materiali.filter(m => m.tipo === 'MP' && passaPianificatore(m, d.pianificatori)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
+  collegaF4('f-materiale-md01', 'Cerca materia prima', materiali.filter(m => acquistabile(m) && passaPianificatore(m, d.pianificatori)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
     d.materiale = valore; d.risultato = null; renderScreenContent();
   });
   const tutti = document.getElementById('md01-tutti');
@@ -4651,7 +4670,7 @@ function renderMD02(el) {
 // ============ MD03 (esecuzione MRP - singolo materiale, con elenco disponibilità) ============
 function renderMD03(el) {
   const d = draftMD03;
-  const mat = materiali.find(m => m.codice === d.materiale && m.tipo === 'MP');
+  const mat = materiali.find(m => m.codice === d.materiale && acquistabile(m));
   const proposte = (d.risultato && d.risultato.risultati[0] && !d.risultato.salvato) ? d.risultato.risultati[0].proposte : [];
   el.innerHTML = `
     ${azioniMRPHTML(d)}
@@ -4668,7 +4687,7 @@ function renderMD03(el) {
     ${mat ? `<div style="margin:0 10px;"><p style="font-size:11px; margin:6px 0 2px 0;"><strong>Lista disponibilità/fabbisogni di ${mat.codice}</strong>${proposte.length ? ' (comprese le RA proposte, non ancora salvate)' : ''}</p></div>${htmlTabellaMD04(mat, proposte)}` : ''}
   `;
   collegaPianificatoreFiltro(d);
-  collegaF4('f-materiale-md03', 'Cerca materia prima', materiali.filter(m => m.tipo === 'MP' && passaPianificatore(m, d.pianificatori)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
+  collegaF4('f-materiale-md03', 'Cerca materia prima', materiali.filter(m => acquistabile(m) && passaPianificatore(m, d.pianificatori)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
     d.materiale = valore; d.risultato = null; renderScreenContent();
   });
   collegaAzioniMRP(d);
@@ -4683,7 +4702,7 @@ function elementiMD04(mat, proposte) {
   if (scortaSic > 0) {
     elementi.push({ data: oggiISO_, tipo: 'Scorta di sicurezza', riferimento: '-', quantita: -scortaSic, ordine: -1, chiave: 'SS|-' });
   }
-  if (mat.tipo === 'MP') {
+  if (acquistabile(mat)) {
     ordiniProduzione.filter(o => o.stato === 'aperto').forEach(o => {
       const comp = (o.componenti || []).find(c => c.codice === mat.codice);
       if (comp) elementi.push({ data: o.dataPianificata || oggiISO_, tipo: 'Fabbisogno dipendente (ODP)', riferimento: o.numero, quantita: -comp.qtaTotale, ordine: 0, chiave: 'ODP|' + o.numero });
@@ -4718,7 +4737,7 @@ function elementiMD04(mat, proposte) {
   return elementi;
 }
 function htmlTabellaMD04(mat, proposte) {
-  const eccez = mat.tipo === 'MP' ? eccezioniMRP(mat) : {};
+  const eccez = acquistabile(mat) ? eccezioniMRP(mat) : {};
   const elementi = elementiMD04(mat, proposte);
   return `
     <div class="tablewrap" style="margin-top:8px;">
@@ -4756,7 +4775,7 @@ function renderMD04(el) {
     ${!mat ? '<p style="font-size:11px;color:#9a9a8f;margin:10px;">Seleziona un materiale per vedere il suo elenco.</p>' : htmlTabellaMD04(mat, [])}
   `;
   collegaPianificatoreFiltro(draftMD04);
-  collegaF4('f-materiale-md04', 'Cerca materiale', materiali.filter(m => m.tipo === 'MP' ? passaPianificatore(m, draftMD04.pianificatori) : !(draftMD04.pianificatori && draftMD04.pianificatori.length)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
+  collegaF4('f-materiale-md04', 'Cerca materiale', materiali.filter(m => acquistabile(m) ? passaPianificatore(m, draftMD04.pianificatori) : !(draftMD04.pianificatori && draftMD04.pianificatori.length)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), (valore) => {
     draftMD04.materiale = valore;
     renderScreenContent();
   });
@@ -5263,7 +5282,7 @@ function renderZMR01(el) {
 
 // ============ ME51N (elenco + creazione manuale richieste d'acquisto) ============
 function renderME51N(el) {
-  const materiePrime = materiali.filter(m => m.tipo === 'MP');
+  const materiePrime = materiali.filter(m => acquistabile(m));
   el.innerHTML = `
     <div class="actionrow"><button class="actionbtn" id="save-pr">✔ Salva richiesta d'acquisto</button></div>
     <div class="formwrap">
@@ -5780,7 +5799,7 @@ function renderMMBE(el) {
     const inArrivoProduzione = m.tipo === 'PF' ? pianificatoApertoPer(m.codice) : 0;
     const inArrivo = inArrivoAcquisti + inArrivoProduzione;
     const inUscitaProduzione = consumoProduzioneApertoPer(m.codice);
-    const inUscitaVendite = m.tipo === 'PF' ? venditeAperteApertoPer(m.codice) : 0;
+    const inUscitaVendite = vendibile(m) ? venditeAperteApertoPer(m.codice) : 0;
     const inUscita = inUscitaProduzione + inUscitaVendite;
     const perLocazione = locazioni.map(l => getGiacenzaLoc(m.codice, l.codice));
     const totale = getGiacenza(m.codice);
@@ -5795,7 +5814,7 @@ function renderMMBE(el) {
   const colonne = [
     { campo:'codice', label:'Codice' },
     { campo:'descrizione', label:'Descrizione' },
-    { campo:'tipo', label:'Tipo', get:r=>r.tipo==='MP'?'Materia Prima':'Prodotto Finito' },
+    { campo:'tipo', label:'Tipo', get:r=>tipoLabel(r.tipo) },
     { campo:'um', label:'UM' },
     { campo:'totale', label:'Effettiva' },
     { campo:'inArrivoAcquisti', label:'In entrata (acquisti)' },
@@ -5842,7 +5861,7 @@ function renderMMBE(el) {
             const coloreStato = r.teorica < 0 ? 'rosso' : (r.totale === 0 ? 'giallo' : 'verde');
             return `<tr>
             <td>${semaforo(coloreStato, '')}</td>
-            <td>${r.codice}</td><td>${r.descrizione}</td><td>${r.tipo==='MP'?'Materia Prima':'Prodotto Finito'}</td><td>${r.um}</td>
+            <td>${r.codice}</td><td>${r.descrizione}</td><td>${tipoLabel(r.tipo)}</td><td>${r.um}</td>
             <td style="text-align:center; font-weight:600; color:${r.totale<0?'#a83232':'#1a1a1a'};">${r.totale}</td>
             <td style="text-align:center; color:${r.inArrivoAcquisti>0?'#3a5a8c':'#9a9a8f'};">${r.inArrivoAcquisti||''}</td>
             <td style="text-align:center; color:${r.inArrivoProduzione>0?'#3a5a8c':'#9a9a8f'};">${r.inArrivoProduzione||''}</td>
@@ -5873,7 +5892,7 @@ function renderMMBE(el) {
     const intestazioni = ['Stato','Codice','Descrizione','Tipo','UM','Effettiva','In entrata (acquisti)','In entrata (produzione)','In uscita (produzione)','In uscita (vendite)','Giacenza proiettata'];
     const righeCSV = righe.map(r => {
       const statoTxt = r.teorica < 0 ? 'Critico' : (r.totale === 0 ? 'Attenzione' : 'OK');
-      return [statoTxt, r.codice, r.descrizione, r.tipo==='MP'?'Materia Prima':'Prodotto Finito', r.um, r.totale, r.inArrivoAcquisti, r.inArrivoProduzione, r.inUscitaProduzione, r.inUscitaVendite, r.teorica];
+      return [statoTxt, r.codice, r.descrizione, tipoLabel(r.tipo), r.um, r.totale, r.inArrivoAcquisti, r.inArrivoProduzione, r.inUscitaProduzione, r.inUscitaVendite, r.teorica];
     });
     esportaCSV('MMBE_giacenze_' + isoDate(new Date()) + '.csv', intestazioni, righeCSV);
   });
@@ -5901,7 +5920,7 @@ function renderLS24(el) {
     { campo:'locDescrizione', label:'Descrizione ubicazione' },
     { campo:'materiale', label:'Materiale' },
     { campo:'descrizione', label:'Descrizione materiale' },
-    { campo:'tipo', label:'Tipo', get:r=>r.tipo==='MP'?'Materia Prima':'Prodotto Finito' },
+    { campo:'tipo', label:'Tipo', get:r=>tipoLabel(r.tipo) },
     { campo:'quantita', label:'Giacenza' },
     { campo:'um', label:'UM' },
   ];
@@ -5926,7 +5945,7 @@ function renderLS24(el) {
     const inArrivoAcquisti = ordinatoApertoPer(matDettaglio.codice);
     const inArrivoProduzione = matDettaglio.tipo === 'PF' ? pianificatoApertoPer(matDettaglio.codice) : 0;
     const inUscitaProduzione = consumoProduzioneApertoPer(matDettaglio.codice);
-    const inUscitaVendite = matDettaglio.tipo === 'PF' ? venditeAperteApertoPer(matDettaglio.codice) : 0;
+    const inUscitaVendite = vendibile(matDettaglio) ? venditeAperteApertoPer(matDettaglio.codice) : 0;
     const teorica = totale + inArrivoAcquisti + inArrivoProduzione - inUscitaProduzione - inUscitaVendite;
     dettaglioHTML = `
       <div style="margin:0 10px 10px 10px; padding:10px; background:#f5f4ee; border:1px solid #c8c2a8;">
@@ -5934,8 +5953,8 @@ function renderLS24(el) {
           <strong style="font-size:12.5px;">📦 Dettaglio ${matDettaglio.codice} — ${matDettaglio.descrizione}</strong>
           <span class="rowaction ls24-chiudi-dettaglio">✕ chiudi</span>
         </div>
-        <p style="font-size:10.5px; margin:2px 0;">Tipo: <strong>${matDettaglio.tipo==='MP'?'Materia Prima':'Prodotto Finito'}</strong> · UM: <strong>${matDettaglio.um}</strong> · Scorta minima: <strong>${matDettaglio.scortaMinima||0}</strong> · Scorta sicurezza: <strong>${matDettaglio.scortaSicurezza||0}</strong> · Punto riordino: <strong>${matDettaglio.puntoRiordino||0}</strong></p>
-        ${matDettaglio.tipo==='MP' ? `<p style="font-size:10.5px; margin:2px 0;">MRP: tipo <strong>${matDettaglio.tipoMRP||'PD'}</strong> · politica <strong>${matDettaglio.politicaLotto||'EX'}</strong> · lotto fisso <strong>${matDettaglio.lottoFisso||0}</strong> · lotto min <strong>${matDettaglio.lottoMin||0}</strong> · lotto max <strong>${matDettaglio.lottoMax||0}</strong> · livello max <strong>${matDettaglio.livelloMax||0}</strong> · multiplo <strong>${matDettaglio.arrotondamento||0}</strong> · t. consegna <strong>${matDettaglio.tempoConsegna||0}</strong> gg · t. entrata merci <strong>${matDettaglio.tempoEntrataMerci||0}</strong> gg lav.</p>` : ''}
+        <p style="font-size:10.5px; margin:2px 0;">Tipo: <strong>${tipoLabel(matDettaglio.tipo)}</strong> · UM: <strong>${matDettaglio.um}</strong> · Scorta minima: <strong>${matDettaglio.scortaMinima||0}</strong> · Scorta sicurezza: <strong>${matDettaglio.scortaSicurezza||0}</strong> · Punto riordino: <strong>${matDettaglio.puntoRiordino||0}</strong></p>
+        ${acquistabile(matDettaglio) ? `<p style="font-size:10.5px; margin:2px 0;">MRP: tipo <strong>${matDettaglio.tipoMRP||'PD'}</strong> · politica <strong>${matDettaglio.politicaLotto||'EX'}</strong> · lotto fisso <strong>${matDettaglio.lottoFisso||0}</strong> · lotto min <strong>${matDettaglio.lottoMin||0}</strong> · lotto max <strong>${matDettaglio.lottoMax||0}</strong> · livello max <strong>${matDettaglio.livelloMax||0}</strong> · multiplo <strong>${matDettaglio.arrotondamento||0}</strong> · t. consegna <strong>${matDettaglio.tempoConsegna||0}</strong> gg · t. entrata merci <strong>${matDettaglio.tempoEntrataMerci||0}</strong> gg lav.</p>` : ''}
         <p style="font-size:10.5px; margin:6px 0 2px 0;"><strong>Giacenza effettiva totale: ${totale}</strong> · In entrata (acquisti): ${inArrivoAcquisti} · In entrata (produzione): ${inArrivoProduzione} · In uscita (produzione): ${inUscitaProduzione} · In uscita (vendite): ${inUscitaVendite} · Giacenza proiettata: <strong style="color:${teorica<0?'#a83232':'#1a1a1a'};">${teorica}</strong></p>
         <p style="font-size:10.5px; margin:6px 0 2px 0;"><strong>Per ubicazione:</strong> ${perLoc.length===0 ? 'nessuna giacenza in nessuna ubicazione.' : perLoc.map(x => `${x.codice}: <strong>${x.q}</strong>`).join(' · ')}</p>
         <span class="rowaction ls24-vai-mb51" data-codice="${matDettaglio.codice}" style="margin-top:4px; display:inline-block;">📄 vedi movimenti di questo materiale (MB51)</span>
@@ -5968,7 +5987,7 @@ function renderLS24(el) {
       <table>
         <thead><tr>${colonneLS24.map(c => `<th class="ls24-sort-th" data-campo="${c.campo}" style="cursor:pointer; user-select:none;" title="Clicca per ordinare">${c.label}${sortLS24.campo===c.campo ? (sortLS24.asc?' ▲':' ▼') : ''}</th>`).join('')}</tr></thead>
         <tbody>${righe.length===0 ? '<tr><td colspan="7" style="text-align:center;color:#9a9a8f;padding:16px;">Nessuna giacenza da mostrare con i filtri correnti.</td></tr>' :
-          righe.map(r => `<tr><td>${r.locazione}</td><td>${r.locDescrizione}</td><td><span class="rowaction ls24-apri-dettaglio" data-codice="${r.materiale}">${r.materiale}</span></td><td>${r.descrizione}</td><td>${r.tipo==='MP'?'Materia Prima':'Prodotto Finito'}</td><td style="text-align:center; font-weight:600; color:${r.quantita<0?'#a83232':'#1a1a1a'};">${r.quantita}</td><td>${r.um}</td></tr>`).join('')}
+          righe.map(r => `<tr><td>${r.locazione}</td><td>${r.locDescrizione}</td><td><span class="rowaction ls24-apri-dettaglio" data-codice="${r.materiale}">${r.materiale}</span></td><td>${r.descrizione}</td><td>${tipoLabel(r.tipo)}</td><td style="text-align:center; font-weight:600; color:${r.quantita<0?'#a83232':'#1a1a1a'};">${r.quantita}</td><td>${r.um}</td></tr>`).join('')}
         </tbody>
       </table>
     </div>
@@ -6001,7 +6020,7 @@ function renderLS24(el) {
   });
   document.getElementById('export-ls24').addEventListener('click', () => {
     const intestazioni = ['Ubicazione','Descrizione ubicazione','Materiale','Descrizione materiale','Tipo','Giacenza','UM'];
-    const righeCSV = righe.map(r => [r.locazione, r.locDescrizione, r.materiale, r.descrizione, r.tipo==='MP'?'Materia Prima':'Prodotto Finito', r.quantita, r.um]);
+    const righeCSV = righe.map(r => [r.locazione, r.locDescrizione, r.materiale, r.descrizione, tipoLabel(r.tipo), r.quantita, r.um]);
     esportaCSV('LS24_giacenza_ubicazioni_' + isoDate(new Date()) + '.csv', intestazioni, righeCSV);
   });
 }
@@ -6014,14 +6033,15 @@ function renderLocazioni(el) {
       <div class="formgrid">
         <label>Codice ubicazione</label><input id="f-codice" value="${draftLocazione.codice}" placeholder="es. 1A1">
         <label>Descrizione</label><input id="f-desc" value="${draftLocazione.descrizione}" placeholder="es. Scaffale 1 posizione A piano 1">
+        ${negozioAttivo ? `<label>Area</label><select id="f-area"><option value="">-- scegli --</option>${Object.entries(AREE_UBICAZIONE).map(([k,v]) => `<option value="${k}" ${draftLocazione.area===k?'selected':''}>${v}</option>`).join('')}</select>` : ''}
       </div>
       <p style="font-size:10.5px; color:#8a8a80; margin-top:8px;">RICEZIONE, OFFICINA e SPEDIZIONE sono ubicazioni fisse del sistema e non possono essere eliminate. Aggiungi qui altre ubicazioni (scaffali, aree, magazzini generici) a piacere.</p>
     </div>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Codice</th><th>Descrizione</th><th>Tipo</th><th>Creato da</th><th>Azioni</th></tr></thead>
+        <thead><tr><th>Codice</th><th>Descrizione</th><th>Tipo</th>${negozioAttivo ? '<th>Area</th>' : ''}<th>Creato da</th><th>Azioni</th></tr></thead>
         <tbody>${locazioni.length===0 ? '<tr><td colspan="5" style="text-align:center;color:#9a9a8f;padding:16px;">Nessuna ubicazione.</td></tr>' :
-          locazioni.map(l => `<tr><td>${l.codice}</td><td>${l.descrizione}</td><td>${l.fissa?'Fissa (sistema)':'Personalizzata'}</td><td>${l.creatoDa}</td><td>${deleteActionCell('loc-'+l.codice, l.fissa ? 'ubicazione fissa, non eliminabile' : (materiali.some(m=>getGiacenzaLoc(m.codice,l.codice) > 0) ? 'contiene giacenza, non eliminabile' : null))}</td></tr>`).join('')}
+          locazioni.map(l => `<tr><td>${l.codice}</td><td>${l.descrizione}</td><td>${l.fissa?'Fissa (sistema)':'Personalizzata'}</td>${negozioAttivo ? `<td>${AREE_UBICAZIONE[l.area] || '-'}</td>` : ''}<td>${l.creatoDa}</td><td>${deleteActionCell('loc-'+l.codice, l.fissa ? 'ubicazione fissa, non eliminabile' : (materiali.some(m=>getGiacenzaLoc(m.codice,l.codice) > 0) ? 'contiene giacenza, non eliminabile' : null))}</td></tr>`).join('')}
         </tbody>
       </table>
     </div>
@@ -6039,15 +6059,17 @@ function renderLocazioni(el) {
   });
   document.getElementById('f-codice').addEventListener('input', e => draftLocazione.codice = e.target.value);
   document.getElementById('f-desc').addEventListener('input', e => draftLocazione.descrizione = e.target.value);
+  const fArea = document.getElementById('f-area'); if (fArea) fArea.addEventListener('change', e => draftLocazione.area = e.target.value);
   document.getElementById('save-locazione').addEventListener('click', () => withGuard(async () => {
     if (!draftLocazione.codice.trim() || !draftLocazione.descrizione.trim()) { setStatus('Codice e descrizione sono obbligatori.', true); return; }
+    if (negozioAttivo && !draftLocazione.area) { setStatus('Scegli l\'area: Riserva (piani alti) o Self-service (piani bassi).', true); return; }
     const codice = draftLocazione.codice.trim().toUpperCase();
     locazioni = await loadList('locazioni');
     if (locazioni.some(l => l.codice === codice)) { setStatus('Codice ubicazione già esistente.', true); return; }
-    const rec = { codice, descrizione: draftLocazione.descrizione.trim(), fissa: false, creatoDa: currentUser, creatoIl: nowStr() };
+    const rec = { codice, descrizione: draftLocazione.descrizione.trim(), fissa: false, creatoDa: currentUser, creatoIl: nowStr(), ...(negozioAttivo ? { area: draftLocazione.area } : {}) };
     await aggiungiRecord('locazioni', rec);
     locazioni.push(rec);
-    draftLocazione = { codice:"", descrizione:"" };
+    draftLocazione = { codice:"", descrizione:"", area:"" };
     setStatus(`Ubicazione ${codice} creata con successo.`);
     renderMain();
   }));
@@ -6059,6 +6081,7 @@ function renderLocazioni(el) {
 const MOVIMENTI_SAP = {
   '311': { desc:'Trasferimento tra ubicazioni', trans:'MB1B', da:true, a:true },
   '309': { desc:'Trasferimento da materiale a materiale', trans:'MB1B', da:true, a:true, mat2:true },
+  '251': { desc:'Uscita merci per vendita (cassa)', trans:'MB1A', da:true, a:false, negozio:true },
   '551': { desc:'Uscita per rottamazione', trans:'MB1A', da:true, a:false },
   '122': { desc:'Reso a fornitore', trans:'MB1A', da:true, a:false },
   '702': { desc:'Differenza inventariale in meno', trans:'MB1A', da:true, a:false },
@@ -6069,15 +6092,16 @@ const MOVIMENTI_SAP = {
   '312': { desc:'Storno trasferimento tra ubicazioni', trans:null }, '310': { desc:'Storno trasferimento materiale a materiale', trans:null },
   '552': { desc:'Storno uscita per rottamazione', trans:null }, '123': { desc:'Storno reso a fornitore', trans:null },
   '502': { desc:'Storno entrata merci senza ordine', trans:null }, '562': { desc:'Storno carico iniziale', trans:null },
+  '252': { desc:'Storno uscita per vendita (reso alla cassa)', trans:null },
 };
-const STORNO_DI = { '311':'312', '309':'310', '551':'552', '122':'123', '702':'701', '501':'502', '561':'562', '701':'702' };
+const STORNO_DI = { '251':'252', '311':'312', '309':'310', '551':'552', '122':'123', '702':'701', '501':'502', '561':'562', '701':'702' };
 const TITOLO_TRANS_MB = { MB1A: 'MB1A: Uscita merci', MB1B: 'MB1B: Trasferimento merci', MB1C: 'MB1C: Altre entrate merci' };
 
 let draftMB = {};
 let ultimoDocumentoMB = null; // { trans, doc }
 // ordine esplicito (le chiavi numeriche di un oggetto verrebbero riordinate: 309 prima di 311)
-const ORDINE_MOV_SAP = ['311','309','551','122','702','501','561','701'];
-function tipiMB(trans) { return ORDINE_MOV_SAP.filter(k => MOVIMENTI_SAP[k].trans === trans); }
+const ORDINE_MOV_SAP = ['311','309','251','551','122','702','501','561','701'];
+function tipiMB(trans) { return ORDINE_MOV_SAP.filter(k => MOVIMENTI_SAP[k].trans === trans && (!MOVIMENTI_SAP[k].negozio || negozioAttivo)); }
 function nuovaRigaMB() { return { materiale:'', materiale2:'', locDa:'', locA:'', qta:'1', testo:'' }; }
 function datiMB(trans) {
   if (!draftMB[trans]) {
@@ -6129,7 +6153,7 @@ function renderMovimentoMateriale(el, trans) {
   const d = datiMB(trans);
   const tipi = tipiMB(trans);
   const def = MOVIMENTI_SAP[d.tipoMov];
-  const descr = { MB1B: 'Trasferimento di materiale tra ubicazioni (311) o da un materiale a un altro (309).', MB1A: 'Uscita di materiale dal magazzino: rottamazione (551), reso a fornitore (122), differenza inventariale in meno (702).', MB1C: 'Entrate di materiale senza ordine d\'acquisto: entrata senza ordine (501), carico iniziale (561), differenza inventariale in più (701).' }[trans];
+  const descr = { MB1B: 'Trasferimento di materiale tra ubicazioni (311) o da un materiale a un altro (309).', MB1A: (negozioAttivo ? 'Vendita alla cassa (251): il cliente prende la merce dai piani bassi (ubicazioni self-service). ' : '') + 'Uscita di materiale dal magazzino: rottamazione (551), reso a fornitore (122), differenza inventariale in meno (702).', MB1C: 'Entrate di materiale senza ordine d\'acquisto: entrata senza ordine (501), carico iniziale (561), differenza inventariale in più (701).' }[trans];
   const ub = l => l ? `${l} - ${(locazioni.find(x => x.codice === l) || {}).descrizione || ''}` : '';
   const righeHTML = d.righe.map((r, i) => {
     const m = materiali.find(x => x.codice === r.materiale);
@@ -6175,7 +6199,7 @@ function renderMovimentoMateriale(el, trans) {
   d.righe.forEach((r, i) => {
     collegaF4('mb-mat-' + i, 'Cerca materiale', materiali.map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), v => { r.materiale = v; renderScreenContent(); });
     if (def.mat2) collegaF4('mb-mat2-' + i, 'Cerca materiale di destinazione', materiali.map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), v => { r.materiale2 = v; renderScreenContent(); });
-    if (def.da) collegaF4('mb-da-' + i, 'Cerca ubicazione di prelievo', ubicazioniConMovimenti().map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}${r.materiale ? ` (disp. ${getGiacenzaLoc(r.materiale, l.codice)})` : ''}` })), v => { r.locDa = v; renderScreenContent(); });
+    if (def.da) collegaF4('mb-da-' + i, d.tipoMov === '251' ? 'Cerca ubicazione self-service (piani bassi)' : 'Cerca ubicazione di prelievo', ubicazioniConMovimenti().filter(l => d.tipoMov !== '251' || areaUbicazione(l.codice) === 'SELFSERVICE').map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}${r.materiale ? ` (disp. ${getGiacenzaLoc(r.materiale, l.codice)})` : ''}` })), v => { r.locDa = v; renderScreenContent(); });
     if (def.a) collegaF4('mb-a-' + i, 'Cerca ubicazione di ricezione', locazioni.map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}` })), v => { r.locA = v; renderScreenContent(); });
     const q = document.getElementById('mb-qta-' + i); if (q) q.addEventListener('input', e => { r.qta = e.target.value; });
     if (q) q.addEventListener('change', () => renderScreenContent());
@@ -6200,11 +6224,17 @@ function renderMovimentoMateriale(el, trans) {
       if (def.da && !r.locDa) { setStatus(`Riga ${n}: seleziona l'ubicazione di prelievo.`, true); return; }
       if (def.a && !r.locA) { setStatus(`Riga ${n}: seleziona l'ubicazione di ricezione.`, true); return; }
       if (!qta || qta <= 0 || !Number.isInteger(qta)) { setStatus(`Riga ${n}: la quantità deve essere un numero intero maggiore di zero.`, true); return; }
+      if (d.tipoMov === '251' && areaUbicazione(r.locDa) !== 'SELFSERVICE') { setStatus(`Riga ${n}: la vendita alla cassa (251) si fa solo dalle ubicazioni self-service (piani bassi): il cliente non può prendere merce da ${r.locDa}.`, true); return; }
       if (d.tipoMov === '311' && r.locDa === r.locA) { setStatus(`Riga ${n}: nel movimento 311 le ubicazioni di prelievo e di ricezione devono essere diverse.`, true); return; }
       if (d.tipoMov === '309' && r.materiale === r.materiale2 && r.locDa === r.locA) { setStatus(`Riga ${n}: nel movimento 309 materiale e ubicazione di partenza e destinazione coincidono.`, true); return; }
     }
     movimentazioni = await movimentiFreschi();
     const carenze = carenzeMB(d.tipoMov, d.righe);
+    if (d.tipoMov === '251' && carenze.length) {
+      const c = carenze[0]; const tot = getGiacenza(c.mat);
+      setStatus(`Esaurito a scaffale: ${c.mat} nell'ubicazione ${c.loc} — disponibili ${c.disp}, richiesti ${c.rich}. ${tot > c.disp ? `Nel magazzino ce ne sono ${tot}: rifornire dai piani alti con MB1B 311.` : 'Non ce ne sono neanche nei piani alti: va riordinato.'} La vendita non è stata registrata.`, true);
+      renderScreenContent(); return;
+    }
     const bloccanti = await carenzeBloccanti(carenze);
     if (bloccanti.length) { setStatus(msgCarenza(bloccanti[0]), true); renderScreenContent(); return; }
     const errore = carenze.length > 0;
@@ -6727,6 +6757,7 @@ function renderMM01(el) {
           <select id="f-tipo">
             <option value="MP" ${draftMateriale.tipo==='MP'?'selected':''}>Materia Prima</option>
             <option value="PF" ${draftMateriale.tipo==='PF'?'selected':''}>Prodotto Finito</option>
+            ${negozioAttivo || draftMateriale.tipo==='HAWA' ? `<option value="HAWA" ${draftMateriale.tipo==='HAWA'?'selected':''}>Merce commerciale (HAWA)</option>` : ''}
           </select>
           <label>Unità di misura</label>
           <select id="f-um">
@@ -6753,7 +6784,7 @@ function renderMM01(el) {
         <tbody>${materiali.map(m => {
           const g = getGiacenza(m.codice);
           const colore = g < (Number(m.scortaSicurezza)||0) ? 'rosso' : (g < (Number(m.puntoRiordino)||0) ? 'giallo' : 'verde');
-          return `<tr><td>${semaforo(colore,'')}</td><td>${m.codice}</td><td>${m.descrizione}</td><td>${m.tipo==='MP'?'Materia Prima':'Prodotto Finito'}</td><td>${m.um}</td><td>${g}</td><td>${m.scortaMinima||0}</td><td>${m.scortaSicurezza||0}</td><td>${m.puntoRiordino||0}</td><td>${m.creatoDa}</td></tr>`;
+          return `<tr><td>${semaforo(colore,'')}</td><td>${m.codice}</td><td>${m.descrizione}</td><td>${tipoLabel(m.tipo)}</td><td>${m.um}</td><td>${g}</td><td>${m.scortaMinima||0}</td><td>${m.scortaSicurezza||0}</td><td>${m.puntoRiordino||0}</td><td>${m.creatoDa}</td></tr>`;
         }).join('')}</tbody>
       </table>
     </div>
@@ -6942,13 +6973,13 @@ function renderMM03(el) {
   const colonne = [
     { campo:'codice', label:'Codice' },
     { campo:'descrizione', label:'Descrizione' },
-    { campo:'tipo', label:'Tipo', get:m=>m.tipo==='MP'?'Materia Prima':'Prodotto Finito' },
+    { campo:'tipo', label:'Tipo', get:m=>tipoLabel(m.tipo) },
     { campo:'um', label:'UM' },
     { campo:'giacenza', label:'Giacenza', get:m=>getGiacenza(m.codice) },
     { campo:'gruppoProdotti', label:'Gruppo prodotti', get:m=>m.gruppoProdotti||'-' },
-    { campo:'pianificatore', label:'Pianificatore', get:m=>m.tipo==='MP'?(m.pianificatore||'-'):'-' },
-    { campo:'tipoMRP', label:'Tipo MRP', get:m=>m.tipo==='MP'?(m.tipoMRP||'PD'):'-' },
-    { campo:'politicaLotto', label:'Politica lotto', get:m=>m.tipo==='MP'?(m.politicaLotto||'EX'):'-' },
+    { campo:'pianificatore', label:'Pianificatore', get:m=>acquistabile(m)?(m.pianificatore||'-'):'-' },
+    { campo:'tipoMRP', label:'Tipo MRP', get:m=>acquistabile(m)?(m.tipoMRP||'PD'):'-' },
+    { campo:'politicaLotto', label:'Politica lotto', get:m=>acquistabile(m)?(m.politicaLotto||'EX'):'-' },
     { campo:'creatoDa', label:'Creato da' },
     { campo:'creatoIl', label:'Data' },
   ];
@@ -6969,7 +7000,7 @@ function renderMM03(el) {
         <thead><tr>${colonne.map(c => `<th class="mm03-sort-th" data-campo="${c.campo}" style="cursor:pointer; user-select:none;" title="Clicca per ordinare">${c.label}${sortMM03.campo===c.campo ? (sortMM03.asc?' ▲':' ▼') : ''}</th>`).join('')}<th>Azioni</th></tr></thead>
         <tbody>
           ${elenco.length === 0 ? `<tr><td colspan="${colonne.length+1}" style="text-align:center; color:#9a9a8f; padding:16px;">Nessun materiale in anagrafica. Usa MM01 per crearne uno.</td></tr>` :
-            elenco.map(m => `<tr><td>${m.codice}</td><td>${m.descrizione}</td><td>${m.tipo==='MP'?'Materia Prima':'Prodotto Finito'}</td><td>${m.um}</td><td>${getGiacenza(m.codice)}</td><td>${m.gruppoProdotti||'-'}</td><td>${m.tipo==='MP'?(m.pianificatore||'-'):'-'}</td><td>${m.tipo==='MP'?(m.tipoMRP||'PD'):'-'}</td><td>${m.tipo==='MP'?(m.politicaLotto||'EX'):'-'}</td><td>${m.creatoDa}</td><td>${m.creatoIl}</td><td>${deleteActionCell('mat-'+m.codice, materialeInUso(m.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}
+            elenco.map(m => `<tr><td>${m.codice}</td><td>${m.descrizione}</td><td>${tipoLabel(m.tipo)}</td><td>${m.um}</td><td>${getGiacenza(m.codice)}</td><td>${m.gruppoProdotti||'-'}</td><td>${acquistabile(m)?(m.pianificatore||'-'):'-'}</td><td>${acquistabile(m)?(m.tipoMRP||'PD'):'-'}</td><td>${acquistabile(m)?(m.politicaLotto||'EX'):'-'}</td><td>${m.creatoDa}</td><td>${m.creatoIl}</td><td>${deleteActionCell('mat-'+m.codice, materialeInUso(m.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}
         </tbody>
       </table>
     </div>

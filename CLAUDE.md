@@ -98,6 +98,15 @@ precedenti), Diagnostica.
   guida rigida o morbida, attivazione per corso (consigliato: solo PISTOIALOG), progresso visibile nel Pannello docente.
   Primo prototipo previsto: motore + passi 1–2.
 
+## Modalità negozio (dal 17/12/2026, corso IKEASANGIOVANNI)
+Interruttore per corso nel Pannello docente → Corsi ("🛒 negozio", `impostazioni.negozio`); spento = nessun cambiamento.
+Come SAP Retail: tipo materiale **HAWA – Merce commerciale** (si compra come MP e si vende come PF, niente produzione);
+LS01N con campo **Area** (`RISERVA` = piani alti, il cliente non accede; `SELFSERVICE` = piani bassi); vendita alla cassa
+**MB1A 251** solo da ubicazioni self-service, con blocco "Esaurito a scaffale … rifornire dai piani alti con MB1B 311"
+(sempre bloccante, anche con giacenza negativa consentita); reso alla cassa = storno MBST 252.
+Flusso: ME51N/ME21N/MIGO → RICEZIONE → 311 ai piani alti → 311 ai piani bassi (rifornimento a mano, niente LP21) → 251.
+Vendita online: VA01 → 311 piani alti → SPEDIZIONE → VL01N.
+
 ## Stato al 16/11/2026
 - 16/11: connettore Supabase tornato dopo il guasto di claude.ai del 13/11. Nell'ambiente grs-erp è salvato un "network
   secret" (intestazione `apikey`) con una chiave sbagliata (Supabase risponde "Invalid API key"): rompe le chiamate REST
