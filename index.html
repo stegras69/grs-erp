@@ -2970,9 +2970,66 @@ async function prossimoNumero(prefisso) {
 function getBOM(codiceProdotto) {
   return distinte.find(d => d.prodotto === codiceProdotto);
 }
+// ---- Distinta base di VENDITA (SAP: CS01 con utilizzo "5 – Vendite", esplosa in ordine/consegna): solo modalità negozio.
+// La combinazione (es. armadio BESTÅ) è un articolo HAWA senza giacenza propria: si vende scaricando i suoi componenti.
+// Disponibilità in un'ubicazione: per una combinazione = quante combinazioni complete si possono comporre
+function dispUbicazione(codice, loc) {
+  const d = isCombinazione(codice);
+  if (!d) return getGiacenzaLoc(codice, loc);
+  return Math.max(0, Math.min(...d.componenti.map(c => Math.floor(getGiacenzaLoc(c.codice, loc) / Number(c.qta)))));
+}
+function isCombinazione(codice) {
+  const d = getBOM(codice);
+  return d && d.utilizzo === '5' ? d : null;
+}
+// Distribuisce una quantità sulle ubicazioni di un'area (SELFSERVICE / RISERVA) con merce, in ordine di codice ubicazione.
+function allocaUbicazioni(materiale, quantita, area) {
+  let resto = quantita; const prese = [];
+  locazioni.filter(l => l.area === area).map(l => l.codice).sort().forEach(loc => {
+    if (resto <= 0) return;
+    const disp = getGiacenzaLoc(materiale, loc);
+    if (disp > 0) { const q = Math.min(disp, resto); prese.push({ loc, qta: q }); resto -= q; }
+  });
+  return { prese, mancante: resto };
+}
+function disponibileArea(materiale, area) {
+  return locazioni.filter(l => l.area === area).reduce((t, l) => t + Math.max(0, getGiacenzaLoc(materiale, l.codice)), 0);
+}
+// Righe della lista di prelievo per n combinazioni prelevate da un'area
+function righePrelievo(combo, n, area) {
+  const d = isCombinazione(combo); if (!d) return [];
+  const altra = area === 'SELFSERVICE' ? 'RISERVA' : 'SELFSERVICE';
+  return d.componenti.map(c => {
+    const qta = Number(c.qta) * n;
+    const a = allocaUbicazioni(c.codice, qta, area);
+    return { codice: c.codice, perUno: Number(c.qta), qta, prese: a.prese, mancante: a.mancante, altrove: disponibileArea(c.codice, altra) };
+  });
+}
+function stampaListaPrelievo(combo, n, area, riferimento) {
+  const righe = righePrelievo(combo, n, area);
+  const perCliente = area === 'SELFSERVICE';
+  stampaDocumento(`
+    <h2 style="margin:0 0 4px 0;">Lista di prelievo – ${_h(materialeLabel(combo))}</h2>
+    <p style="margin:0 0 10px 0; color:#555; font-size:12px;">Quantità: <strong>${n}</strong> · Prelievo da: <strong>${perCliente ? 'piani bassi (self-service, a cura del cliente)' : 'piani alti (riserva, a cura del magazzino)'}</strong>${riferimento ? ` · Riferimento: <strong>${_h(riferimento)}</strong>` : ''}</p>
+    <table style="width:100%; border-collapse:collapse; font-size:12px;">
+      <thead><tr style="border-bottom:2px solid #1a1a1a;"><th style="text-align:left;padding:5px 4px;">✓</th><th style="text-align:left;padding:5px 4px;">Componente</th><th style="text-align:right;padding:5px 4px;">Per 1</th><th style="text-align:right;padding:5px 4px;">Da prelevare</th><th style="text-align:left;padding:5px 4px;">Ubicazione</th><th style="text-align:left;padding:5px 4px;">Note</th></tr></thead>
+      <tbody>${righe.map(r => `<tr>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd;">☐</td>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd;">${_h(materialeLabel(r.codice))}</td>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd; text-align:right;">${r.perUno}</td>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd; text-align:right;"><strong>${r.qta}</strong></td>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd;">${r.prese.map(x => `<strong>${_h(x.loc)}</strong> (${x.qta})`).join(', ') || '—'}</td>
+        <td style="padding:5px 4px; border-bottom:1px solid #ddd; color:${r.mancante ? '#a83232' : '#444'};">${r.mancante ? `mancano ${r.mancante}: ${r.altrove > 0 ? `${perCliente ? 'rifornire dai piani alti' : 'prendere dai piani bassi'} (${r.altrove} disponibili)` : 'da riordinare'}` : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table>
+    <p style="margin-top:12px; font-size:11px; color:#444;">${perCliente ? 'Il cliente prende i colli dagli scaffali indicati e paga alla cassa la combinazione (MB1A 251).' : 'Il magazziniere porta i colli in SPEDIZIONE (MB1B 311), poi si registra la consegna (VL01N).'}</p>
+  `);
+}
 // ---- Distinte multilivello (semilavorati): un componente di tipo PF può avere a sua volta una distinta.
 // Si usa solo se serve: una distinta con soli componenti MP resta a un livello, come prima.
 function componenteDistintaOpzioni(padre) {
+  if ((materiali.find(m => m.codice === padre) || {}).tipo === 'HAWA')
+    return materiali.filter(m => m.tipo === 'HAWA' && m.codice !== padre && !isCombinazione(m.codice)).map(m => ({ value: m.codice, label: materialeLabel(m.codice) }));
   return materiali.filter(m => (m.tipo === 'MP' || m.tipo === 'PF') && m.codice !== padre)
     .map(m => ({ value: m.codice, label: materialeLabel(m.codice) + (m.tipo === 'PF' ? '  [semilavorato]' : '') }));
 }
@@ -6157,12 +6214,13 @@ function renderMovimentoMateriale(el, trans) {
   const ub = l => l ? `${l} - ${(locazioni.find(x => x.codice === l) || {}).descrizione || ''}` : '';
   const righeHTML = d.righe.map((r, i) => {
     const m = materiali.find(x => x.codice === r.materiale);
-    const disp = (def.da && r.materiale && r.locDa) ? getGiacenzaLoc(r.materiale, r.locDa) : null;
+    const combo = d.tipoMov === '251' && isCombinazione(r.materiale);
+    const disp = (def.da && r.materiale && r.locDa && !combo) ? getGiacenzaLoc(r.materiale, r.locDa) : null;
     return `<tr>
       <td>${i + 1}</td>
       <td>${campoF4HTML('mb-mat-' + i, r.materiale ? materialeLabel(r.materiale) : '', 'materiale (F4)')}</td>
       ${def.mat2 ? `<td>${campoF4HTML('mb-mat2-' + i, r.materiale2 ? materialeLabel(r.materiale2) : '', 'materiale destinazione (F4)')}</td>` : ''}
-      <td>${def.da ? campoF4HTML('mb-da-' + i, ub(r.locDa), 'ubicazione (F4)') : '<span style="color:#9a9a8f;">—</span>'}</td>
+      <td>${combo ? `<span style="font-size:11px;">combinazione: componenti dai piani bassi <span class="rowaction mb-lista" data-mat="${_h(r.materiale)}" data-qta="${_h(r.qta)}">🖶 lista di prelievo</span></span>` : def.da ? campoF4HTML('mb-da-' + i, ub(r.locDa), 'ubicazione (F4)') : '<span style="color:#9a9a8f;">—</span>'}</td>
       <td>${def.a ? campoF4HTML('mb-a-' + i, ub(r.locA), 'ubicazione (F4)') : '<span style="color:#9a9a8f;">—</span>'}</td>
       <td><input id="mb-qta-${i}" type="number" min="1" step="1" value="${r.qta}" style="width:70px;"></td>
       <td>${m ? m.um : ''}</td>
@@ -6199,7 +6257,7 @@ function renderMovimentoMateriale(el, trans) {
   d.righe.forEach((r, i) => {
     collegaF4('mb-mat-' + i, 'Cerca materiale', materiali.map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), v => { r.materiale = v; renderScreenContent(); });
     if (def.mat2) collegaF4('mb-mat2-' + i, 'Cerca materiale di destinazione', materiali.map(m => ({ value: m.codice, label: materialeLabel(m.codice) })), v => { r.materiale2 = v; renderScreenContent(); });
-    if (def.da) collegaF4('mb-da-' + i, d.tipoMov === '251' ? 'Cerca ubicazione self-service (piani bassi)' : 'Cerca ubicazione di prelievo', ubicazioniConMovimenti().filter(l => d.tipoMov !== '251' || areaUbicazione(l.codice) === 'SELFSERVICE').map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}${r.materiale ? ` (disp. ${getGiacenzaLoc(r.materiale, l.codice)})` : ''}` })), v => { r.locDa = v; renderScreenContent(); });
+    if (def.da && document.getElementById('mb-da-' + i)) collegaF4('mb-da-' + i, d.tipoMov === '251' ? 'Cerca ubicazione self-service (piani bassi)' : 'Cerca ubicazione di prelievo', ubicazioniConMovimenti().filter(l => d.tipoMov !== '251' || areaUbicazione(l.codice) === 'SELFSERVICE').map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}${r.materiale ? ` (disp. ${getGiacenzaLoc(r.materiale, l.codice)})` : ''}` })), v => { r.locDa = v; renderScreenContent(); });
     if (def.a) collegaF4('mb-a-' + i, 'Cerca ubicazione di ricezione', locazioni.map(l => ({ value: l.codice, label: `${l.codice} - ${l.descrizione}` })), v => { r.locA = v; renderScreenContent(); });
     const q = document.getElementById('mb-qta-' + i); if (q) q.addEventListener('input', e => { r.qta = e.target.value; });
     if (q) q.addEventListener('change', () => renderScreenContent());
@@ -6214,6 +6272,7 @@ function renderMovimentoMateriale(el, trans) {
   document.getElementById('mb-clear').addEventListener('click', () => { draftMB[trans] = null; ultimoDocumentoMB = null; renderScreenContent(); });
   document.querySelectorAll('.mb-del').forEach(x => x.addEventListener('click', () => { d.righe.splice(Number(x.dataset.i), 1); renderScreenContent(); }));
   const st = document.querySelector('.mb-stampa'); if (st) st.addEventListener('click', () => stampaDocumentoMateriale(st.dataset.doc));
+  document.querySelectorAll('.mb-lista').forEach(x => x.addEventListener('click', () => stampaListaPrelievo(x.dataset.mat, Number(x.dataset.qta) || 1, 'SELFSERVICE', 'vendita alla cassa')));
   document.getElementById('mb-save').addEventListener('click', () => withGuard(async () => {
     if (!d.dataDoc || !d.dataReg) { setStatus('Inserisci data documento e data di registrazione.', true); return; }
     if (d.righe.length === 0) { setStatus('Il documento non ha righe.', true); return; }
@@ -6221,15 +6280,31 @@ function renderMovimentoMateriale(el, trans) {
       const r = d.righe[i]; const n = i + 1; const qta = Number(r.qta);
       if (!r.materiale) { setStatus(`Riga ${n}: seleziona il materiale.`, true); return; }
       if (def.mat2 && !r.materiale2) { setStatus(`Riga ${n}: seleziona il materiale di destinazione.`, true); return; }
-      if (def.da && !r.locDa) { setStatus(`Riga ${n}: seleziona l'ubicazione di prelievo.`, true); return; }
+      const rigaCombo = d.tipoMov === '251' && isCombinazione(r.materiale);
+      if (def.da && !r.locDa && !rigaCombo) { setStatus(`Riga ${n}: seleziona l'ubicazione di prelievo.`, true); return; }
       if (def.a && !r.locA) { setStatus(`Riga ${n}: seleziona l'ubicazione di ricezione.`, true); return; }
       if (!qta || qta <= 0 || !Number.isInteger(qta)) { setStatus(`Riga ${n}: la quantità deve essere un numero intero maggiore di zero.`, true); return; }
-      if (d.tipoMov === '251' && areaUbicazione(r.locDa) !== 'SELFSERVICE') { setStatus(`Riga ${n}: la vendita alla cassa (251) si fa solo dalle ubicazioni self-service (piani bassi): il cliente non può prendere merce da ${r.locDa}.`, true); return; }
+      if (d.tipoMov === '251' && !rigaCombo && areaUbicazione(r.locDa) !== 'SELFSERVICE') { setStatus(`Riga ${n}: la vendita alla cassa (251) si fa solo dalle ubicazioni self-service (piani bassi): il cliente non può prendere merce da ${r.locDa}.`, true); return; }
       if (d.tipoMov === '311' && r.locDa === r.locA) { setStatus(`Riga ${n}: nel movimento 311 le ubicazioni di prelievo e di ricezione devono essere diverse.`, true); return; }
       if (d.tipoMov === '309' && r.materiale === r.materiale2 && r.locDa === r.locA) { setStatus(`Riga ${n}: nel movimento 309 materiale e ubicazione di partenza e destinazione coincidono.`, true); return; }
     }
     movimentazioni = await movimentiFreschi();
-    const carenze = carenzeMB(d.tipoMov, d.righe);
+    let righeReg = d.righe;
+    if (d.tipoMov === '251' && d.righe.some(r => isCombinazione(r.materiale))) {
+      // Esplosione della distinta di vendita: la combinazione non ha giacenza, si scaricano i componenti dai piani bassi
+      righeReg = [];
+      for (const r of d.righe) {
+        if (!isCombinazione(r.materiale)) { righeReg.push(r); continue; }
+        const lista = righePrelievo(r.materiale, Number(r.qta), 'SELFSERVICE');
+        const manca = lista.filter(x => x.mancante > 0);
+        if (manca.length) {
+          setStatus(`Esaurito a scaffale per la combinazione ${r.materiale}: ${manca.map(x => `${x.codice} mancano ${x.mancante}${x.altrove > 0 ? ` (nei piani alti ${x.altrove}: rifornire con MB1B 311)` : ' (da riordinare)'}`).join('; ')}. La vendita non è stata registrata.`, true);
+          renderScreenContent(); return;
+        }
+        lista.forEach(x => x.prese.forEach(pz => righeReg.push({ materiale: x.codice, materiale2: '', locDa: pz.loc, locA: '', qta: String(pz.qta), testo: ('comb. ' + r.materiale).slice(0, 50) })));
+      }
+    }
+    const carenze = carenzeMB(d.tipoMov, righeReg);
     if (d.tipoMov === '251' && carenze.length) {
       const c = carenze[0]; const tot = getGiacenza(c.mat);
       setStatus(`Esaurito a scaffale: ${c.mat} nell'ubicazione ${c.loc} — disponibili ${c.disp}, richiesti ${c.rich}. ${tot > c.disp ? `Nel magazzino ce ne sono ${tot}: rifornire dai piani alti con MB1B 311.` : 'Non ce ne sono neanche nei piani alti: va riordinato.'} La vendita non è stata registrata.`, true);
@@ -6238,9 +6313,9 @@ function renderMovimentoMateriale(el, trans) {
     const bloccanti = await carenzeBloccanti(carenze);
     if (bloccanti.length) { setStatus(msgCarenza(bloccanti[0]), true); renderScreenContent(); return; }
     const errore = carenze.length > 0;
-    const doc = await registraDocumentoMateriale(d.tipoMov, d, d.righe, trans);
+    const doc = await registraDocumentoMateriale(d.tipoMov, d, righeReg, trans);
     ultimoDocumentoMB = { trans, doc };
-    setStatus(errore ? `⚠️ Documento materiale ${doc} registrato con giacenza NEGATIVA (consentita dal formatore): verifica in LS24/MMBE.` : `Documento materiale ${doc} registrato (movimento ${d.tipoMov}, ${d.righe.length} riga/e).`);
+    setStatus(errore ? `⚠️ Documento materiale ${doc} registrato con giacenza NEGATIVA (consentita dal formatore): verifica in LS24/MMBE.` : `Documento materiale ${doc} registrato (movimento ${d.tipoMov}, ${righeReg.length} riga/e).`);
     draftMB[trans] = { tipoMov: d.tipoMov, dataDoc: oggiISO(), dataReg: oggiISO(), testo: '', rif: '', righe: [nuovaRigaMB()] };
     renderMain();
   }));
@@ -6526,7 +6601,7 @@ function renderVL01N(el) {
   aperti.forEach(o => {
     o.righe.forEach((r, i) => {
       const residuo = r.quantita - (r.consegnato || 0);
-      if (residuo > 0) righeDaSpedire.push({ ordine: o.numero, cliente: o.cliente, prodotto: r.prodotto, residuo, dataRichiesta: r.dataRichiesta, giacenzaDisp: getGiacenzaLoc(r.prodotto, 'SPEDIZIONE') });
+      if (residuo > 0) righeDaSpedire.push({ ordine: o.numero, cliente: o.cliente, prodotto: r.prodotto, residuo, dataRichiesta: r.dataRichiesta, giacenzaDisp: dispUbicazione(r.prodotto, 'SPEDIZIONE') });
     });
   });
   righeDaSpedire.sort((a,b) => (a.dataRichiesta||'9999').localeCompare(b.dataRichiesta||'9999'));
@@ -6546,7 +6621,7 @@ function renderVL01N(el) {
             return `<tr class="riga-vl-select" data-ordine="${r.ordine}" style="cursor:pointer;">
               <td>${semaforo(coloreStato, '')}</td>
               <td style="color:${scaduto?'#a83232':'#1a1a1a'}; font-weight:${scaduto?'600':'400'};">${r.dataRichiesta || '-'}${scaduto?' ⚠️':''}</td>
-              <td>${r.ordine}</td><td>${clienteLabel(r.cliente)}</td><td>${materialeLabel(r.prodotto)}</td>
+              <td>${r.ordine}</td><td>${clienteLabel(r.cliente)}</td><td>${materialeLabel(r.prodotto)}${isCombinazione(r.prodotto) ? ` <span class="rowaction vl-lista" data-mat="${_h(r.prodotto)}" data-qta="${r.residuo}" data-ordine="${_h(r.ordine)}">🖶 lista di prelievo</span>` : ''}</td>
               <td>${r.residuo}</td>
               <td style="color:${r.giacenzaDisp < r.residuo ? '#a83232' : '#1a6b2e'};">${r.giacenzaDisp}</td>
             </tr>`;
@@ -6568,7 +6643,7 @@ function renderVL01N(el) {
           ${ordineSel.righe.map((r,i) => {
             const residuo = r.quantita - (r.consegnato||0);
             if (residuo <= 0) return '';
-            const giacenzaDisp = getGiacenzaLoc(r.prodotto, 'SPEDIZIONE');
+            const giacenzaDisp = dispUbicazione(r.prodotto, 'SPEDIZIONE');
             const key = i;
             if (draftVL.righe[key] === undefined) draftVL.righe[key] = residuo <= giacenzaDisp ? residuo : giacenzaDisp;
             return `
@@ -6592,6 +6667,7 @@ function renderVL01N(el) {
       </table>
     </div>
   `;
+  document.querySelectorAll('.vl-lista').forEach(x => x.addEventListener('click', ev => { ev.stopPropagation(); stampaListaPrelievo(x.dataset.mat, Number(x.dataset.qta) || 1, 'RISERVA', 'ordine ' + x.dataset.ordine); }));
   document.querySelectorAll('.riga-vl-select').forEach(tr => {
     tr.addEventListener('click', () => {
       draftVL.ordineVendita = tr.dataset.ordine;
@@ -6624,8 +6700,8 @@ function renderVL01N(el) {
       const riga = ordine.righe[idx];
       const residuo = riga.quantita - (riga.consegnato||0);
       if (qta > residuo) { setStatus(`Quantità per ${riga.prodotto} superiore al residuo ordinato.`, true); return; }
-      const dispSpedizione = getGiacenzaLoc(riga.prodotto, 'SPEDIZIONE');
-      if (qta > dispSpedizione && !(await negativoAmmesso(riga.prodotto))) { setStatus(`Merce insufficiente in SPEDIZIONE per ${riga.prodotto}: disponibili ${dispSpedizione}.`, true); return; }
+      const dispSpedizione = dispUbicazione(riga.prodotto, 'SPEDIZIONE');
+      if (qta > dispSpedizione && (isCombinazione(riga.prodotto) || !(await negativoAmmesso(riga.prodotto)))) { setStatus(`Merce insufficiente in SPEDIZIONE per ${riga.prodotto}: disponibili ${dispSpedizione}.`, true); return; }
       righeDaConsegnare.push({ idx, prodotto: riga.prodotto, quantita: qta });
     }
     if (righeDaConsegnare.length === 0) { setStatus('Inserisci almeno una quantità da consegnare.', true); return; }
@@ -6640,7 +6716,12 @@ function renderVL01N(el) {
       const okP = await applicaPatch('ordiniVendita', ordine.numero, { consegnato: nuovo }, { arrayField: 'righe', arrayIndex: rc.idx });
       if (!okP) { setStatus(`⚠️ Spedizione NON registrata: il salvataggio sul server condiviso è fallito (connessione instabile). Nessun movimento è stato fatto. Riprova tra poco.`, true); renderMain(); return; }
       ordine.righe[rc.idx].consegnato = nuovo; attesi[rc.idx] = nuovo;
-      await registraMovimento({ materiale: rc.prodotto, locazioneDa: 'SPEDIZIONE', locazioneA: null, quantita: rc.quantita, causale: 'Spedizione DDT VL01N (' + ordine.numero + ')' });
+      const comboSped = isCombinazione(rc.prodotto);
+      if (comboSped) {
+        for (const c of comboSped.componenti) await registraMovimento({ materiale: c.codice, locazioneDa: 'SPEDIZIONE', locazioneA: null, quantita: Number(c.qta) * rc.quantita, causale: 'Spedizione DDT VL01N (' + ordine.numero + ', comb. ' + rc.prodotto + ')' });
+      } else {
+        await registraMovimento({ materiale: rc.prodotto, locazioneDa: 'SPEDIZIONE', locazioneA: null, quantita: rc.quantita, causale: 'Spedizione DDT VL01N (' + ordine.numero + ')' });
+      }
     }
     if (ordine.righe.every(r => (r.consegnato||0) >= r.quantita)) {
       ordine.stato = 'evaso';
@@ -7165,7 +7246,7 @@ function renderXD01(el) {
 
 // ============ CS01 (BOM) ============
 function renderCS01(el) {
-  const prodottiFiniti = materiali.filter(m => m.tipo === 'PF');
+  const prodottiFiniti = materiali.filter(m => m.tipo === 'PF' || (negozioAttivo && m.tipo === 'HAWA'));
   const tabsCS01 = [{key:'testata', label:'① Testata'}, {key:'componenti', label:'② Componenti'}];
 
   el.innerHTML = `
@@ -7177,8 +7258,9 @@ function renderCS01(el) {
     <div class="formwrap">
       ${cs01TabAttivo === 'testata' ? `
       <div class="formgrid">
-        <label>Prodotto finito</label>
-        ${campoF4HTML('f-prodotto', draftDistinta.prodotto ? materialeLabel(draftDistinta.prodotto) : '', '-- cerca prodotto finito (F4) --')}
+        <label>${negozioAttivo ? 'Prodotto / combinazione' : 'Prodotto finito'}</label>
+        ${campoF4HTML('f-prodotto', draftDistinta.prodotto ? materialeLabel(draftDistinta.prodotto) : '', negozioAttivo ? '-- cerca prodotto o combinazione (F4) --' : '-- cerca prodotto finito (F4) --')}
+        ${negozioAttivo ? `<label>Utilizzo distinta</label><span style="font-size:11.5px; padding-top:3px;">${(materiali.find(m => m.codice === draftDistinta.prodotto) || {}).tipo === 'HAWA' ? '<strong>5 – Vendite</strong> (combinazione: si vende scaricando i componenti)' : '1 – Produzione'}</span>` : ''}
       </div>
       ${prodottiFiniti.length===0 ? '<p style="font-size:11px;color:#a83232;margin-top:8px;">Nessun prodotto finito in anagrafica. Crea prima un materiale di tipo "Prodotto Finito" in MM01.</p>' : ''}
       ` : `
@@ -7198,9 +7280,9 @@ function renderCS01(el) {
     </div>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Prodotto finito</th><th>Componenti</th><th>Creato da</th><th>Azioni</th></tr></thead>
+        <thead><tr><th>Prodotto finito</th>${negozioAttivo ? '<th>Utilizzo</th>' : ''}<th>Componenti</th><th>Creato da</th><th>Azioni</th></tr></thead>
         <tbody>${distinte.length===0 ? '<tr><td colspan="4" style="text-align:center;color:#9a9a8f;padding:16px;">Nessuna distinta base creata.</td></tr>' :
-          distinte.map(d => `<tr><td>${materialeLabel(d.prodotto)}</td><td>${d.componenti.map(c=>materialeLabel(c.codice)+' x'+c.qta).join(', ')}</td><td>${d.creatoDa}</td><td>${deleteActionCell('bom-'+d.prodotto)}</td></tr>`).join('')}
+          distinte.map(d => `<tr><td>${materialeLabel(d.prodotto)}</td>${negozioAttivo ? `<td>${d.utilizzo === '5' ? '5 – Vendite' : '1 – Produzione'}</td>` : ''}<td>${d.componenti.map(c=>materialeLabel(c.codice)+' x'+c.qta).join(', ')}</td><td>${d.creatoDa}</td><td>${deleteActionCell('bom-'+d.prodotto)}</td></tr>`).join('')}
         </tbody>
       </table>
       <p style="font-size:10px; color:#8a8a80; padding:6px 8px;">Per modificare i componenti di una distinta già esistente usa CS02. Un componente può essere anche un <strong>semilavorato</strong> (materiale di tipo Prodotto Finito con una propria distinta): si ottiene una distinta multilivello, da usare solo se serve. Per vedere la struttura: CS03; per sapere dove è usato un materiale: CS15.</p>
@@ -7250,7 +7332,9 @@ function renderCS01(el) {
     distinte = await loadList('distinte');
     if (distintaCreaCiclo(draftDistinta.prodotto, compValide)) { setStatus('Distinta non valida: un componente contiene già questo prodotto nella sua distinta (riferimento circolare).', true); return; }
     if (distinte.some(d => d.prodotto === draftDistinta.prodotto)) { setStatus('Esiste già una distinta base per questo prodotto. Usa CS02 per modificarla.', true); return; }
-    const rec = { prodotto: draftDistinta.prodotto, componenti: compValide, creatoDa: currentUser, creatoIl: nowStr() };
+    const testataHAWA = (materiali.find(m => m.codice === draftDistinta.prodotto) || {}).tipo === 'HAWA';
+    if (testataHAWA && compValide.some(c => (materiali.find(m => m.codice === c.codice) || {}).tipo !== 'HAWA')) { setStatus('In una combinazione (distinta di vendita) i componenti devono essere merce commerciale (HAWA).', true); return; }
+    const rec = { prodotto: draftDistinta.prodotto, componenti: compValide, creatoDa: currentUser, creatoIl: nowStr(), ...(testataHAWA ? { utilizzo: '5' } : {}) };
     await aggiungiRecord('distinte', rec);
     distinte.push(rec);
     draftDistinta = { prodotto:"", componenti:[{codice:"",qta:"1"}] };

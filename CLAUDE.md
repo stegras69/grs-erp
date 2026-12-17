@@ -106,6 +106,11 @@ LS01N con campo **Area** (`RISERVA` = piani alti, il cliente non accede; `SELFSE
 (sempre bloccante, anche con giacenza negativa consentita); reso alla cassa = storno MBST 252.
 Flusso: ME51N/ME21N/MIGO → RICEZIONE → 311 ai piani alti → 311 ai piani bassi (rifornimento a mano, niente LP21) → 251.
 Vendita online: VA01 → 311 piani alti → SPEDIZIONE → VL01N.
+**Distinta di vendita** (combinazioni IKEA, SAP CS01 utilizzo "5 – Vendite", campo `utilizzo:'5'`): testata e componenti HAWA;
+la combinazione non ha giacenza propria (`isCombinazione`, `dispUbicazione`). MB1A 251 di una combinazione: esplosione nei
+componenti con ubicazioni self-service assegnate in automatico (`righePrelievo`/`allocaUbicazioni`), blocco se manca un pezzo.
+VL01N: disponibilità in SPEDIZIONE = combinazioni complete componibili; la consegna scarica i componenti.
+**Lista di prelievo** (`stampaListaPrelievo`): da MB1A (piani bassi, per il cliente) e da VL01N (piani alti, per il magazzino).
 IKEASANGIOVANNI 17/12 12:33: negozio acceso; 46 articoli dei corsisti (MP/PF, codici senza punti e doppi) sostituiti da
 41 articoli HAWA nel cassetto `::sg` (codice IKEA ddd.ddd.dd, creatoDa = corsista originale, per i doppioni il primo creato)
 + patch SG `_eliminato` sulle vecchie copie (_t 12:15, così non colpiscono i nuovi creati 12:33). Copia: `corso_BACKUP-IKEASANGIOVANNI-1712::*`.
