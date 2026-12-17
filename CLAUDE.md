@@ -98,6 +98,12 @@ precedenti), Diagnostica.
   guida rigida o morbida, attivazione per corso (consigliato: solo PISTOIALOG), progresso visibile nel Pannello docente.
   Primo prototipo previsto: motore + passi 1–2.
 
+## Stato al 17/12/2026
+- Stampe per i checkpoint dell'esame Formatica (SOLOG Prato): ogni stampa riporta "Stampato da / Corso / Data e ora".
+  Nuove stampe: MMBE (situazione giacenze), ME51N (elenco RDA, come ME5A), XK01 (anagrafica fornitore, per riga),
+  MM03 (anagrafica materiale, per riga). Nuova transazione **ME2N** (elenco ordini d'acquisto, filtro "da consegnare",
+  con quantità ricevuta e residuo). Corsi d'esame/ripasso: ADRIANO, TAYEBA, MODOU, DAVIDE, ENZA (buste A–F).
+
 ## Stato al 16/11/2026
 - 16/11: connettore Supabase tornato dopo il guasto di claude.ai del 13/11. Nell'ambiente grs-erp è salvato un "network
   secret" (intestazione `apikey`) con una chiave sbagliata (Supabase risponde "Invalid API key"): rompe le chiamate REST
