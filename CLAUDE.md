@@ -98,6 +98,11 @@ precedenti), Diagnostica.
   guida rigida o morbida, attivazione per corso (consigliato: solo PISTOIALOG), progresso visibile nel Pannello docente.
   Primo prototipo previsto: motore + passi 1–2.
 
+## Stato al 17/12/2026
+- Stampe per i checkpoint dell'esame Formatica (SOLOG Prato): ogni stampa riporta "Stampato da / Corso / Data e ora".
+  Nuove stampe: MMBE (situazione giacenze), ME51N (elenco RDA, come ME5A), XK01 (anagrafica fornitore, per riga),
+  MM03 (anagrafica materiale, per riga). Nuova transazione **ME2N** (elenco ordini d'acquisto, filtro "da consegnare",
+  con quantità ricevuta e residuo). Corsi d'esame/ripasso: ADRIANO, TAYEBA, MODOU, DAVIDE, ENZA (buste A–F).
 ## Modalità negozio (dal 17/12/2026, corso IKEASANGIOVANNI)
 Interruttore per corso nel Pannello docente → Corsi ("🛒 negozio", `impostazioni.negozio`); spento = nessun cambiamento.
 Come SAP Retail: tipo materiale **HAWA – Merce commerciale** (si compra come MP e si vende come PF, niente produzione);

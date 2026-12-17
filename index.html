@@ -662,7 +662,7 @@ async function _controlloPeriodico() {
 // "messaggi::nome::<corso>::<nome>" (al corsista, su qualunque dispositivo lavori), "messaggi::<dispositivo>" (versione
 // precedente, ancora letta) e "messaggiCorso::<corso>", che i corsisti possono leggere ma non scrivere. Ogni messaggio
 // ha un id: il dispositivo lo mostra una volta sola e ricorda quelli già letti.
-const VERSIONE_PROGRAMMA = '2026-12-17';
+const VERSIONE_PROGRAMMA = '2026-12-18';
 const MESSAGGI_OGNI_MS = 30000;
 function _chiaveMsgNome(corso, utente) { return 'messaggi::nome::' + corso + '::' + _shardDi(utente); }
 let _timerMessaggi = null;
@@ -1360,6 +1360,7 @@ const MENU = [
       { label: "Acquisti", active: true, children: [
         { label: "ME51N - Crea richiesta d'acquisto", active: true, screen:"ME51N" },
         { label: "ME21N - Crea ordine d'acquisto", active: true, screen:"ME21N" },
+        { label: "ME2N - Elenco ordini d'acquisto (aperti)", active: true, screen:"ME2N" },
       ]},
       { label: "Gestione Scorte", active: true, children: [
         { label: "MIGO - Ricevimento merce", active: true, screen:"MIGO" },
@@ -2804,6 +2805,7 @@ function renderScreenContent() {
   else if (screen === 'ASSOCMF') renderAssocMatFor(el);
   else if (screen === 'ME51N') renderME51N(el);
   else if (screen === 'ME21N') renderME21N(el);
+  else if (screen === 'ME2N') renderME2N(el);
   else if (screen === 'MIGO') renderMIGO(el);
   else if (screen === 'MMBE') renderMMBE(el);
   else if (screen === 'LS24') renderLS24(el);
@@ -3200,6 +3202,11 @@ function stampaDocumento(corpoHTML) {
         </div>
         <span style="font-size:10px; color:#666;">Documento generato a scopo didattico — non un documento fiscale valido</span>
       </div>
+      <div class="print-stampato-da" style="display:flex; justify-content:space-between; font-size:11.5px; background:#f2f2f2; border:1px solid #ccc; padding:5px 8px; margin-bottom:14px;">
+        <span>Stampato da: <strong>${_h(currentUser || '-')}</strong></span>
+        <span>Corso: <strong>${_h(currentCorso || '-')}</strong></span>
+        <span>Data e ora di stampa: <strong>${nowStr()}</strong></span>
+      </div>
       ${corpoHTML}
     </div>`;
   area.style.display = 'block';
@@ -3241,6 +3248,102 @@ function stampaOrdineAcquisto(numero) {
     </table>
     <p style="text-align:right; margin-top:14px; font-size:14px;"><strong>Totale ordine: € ${totale.toFixed(2)}</strong></p>
   `);
+}
+
+// Stampa di un elenco (report a lista come in SAP: MMBE, ME5A, ME2N…): colonne = [{label, num}], righe = array di array
+function stampaElenco(titolo, sottotitolo, colonne, righe, nota) {
+  const th = colonne.map(c => `<th style="text-align:${c.num?'right':'left'}; padding:5px 4px;">${_h(c.label)}</th>`).join('');
+  const tr = righe.length === 0
+    ? `<tr><td colspan="${colonne.length}" style="padding:10px 4px; color:#666;">Nessun dato.</td></tr>`
+    : righe.map(r => `<tr>${r.map((v,i) => `<td style="padding:5px 4px; border-bottom:1px solid #ddd; text-align:${colonne[i].num?'right':'left'};">${_h(v == null ? '' : v)}</td>`).join('')}</tr>`).join('');
+  stampaDocumento(`
+    <h2 style="margin:0 0 4px 0;">${_h(titolo)}</h2>
+    ${sottotitolo ? `<p style="margin:0 0 10px 0; color:#666; font-size:12px;">${_h(sottotitolo)}</p>` : ''}
+    <table style="width:100%; border-collapse:collapse; margin-top:8px; font-size:12px;">
+      <thead><tr style="border-bottom:2px solid #1a1a1a;">${th}</tr></thead>
+      <tbody>${tr}</tbody>
+    </table>
+    ${nota ? `<p style="margin-top:12px; font-size:11px; color:#444;">${_h(nota)}</p>` : ''}
+  `);
+}
+
+function stampaSituazioneGiacenze(righe) {
+  stampaElenco('MMBE – Situazione giacenze', `${righe.length} materiali`,
+    [{label:'Codice'},{label:'Descrizione'},{label:'UM'},{label:'Giacenza effettiva',num:1},{label:'In entrata (acquisti)',num:1},{label:'Scorta di sicurezza',num:1},{label:'Punto di riordino',num:1},{label:'Giacenza proiettata',num:1}],
+    righe.map(r => [r.codice, r.descrizione, r.um, r.totale, r.inArrivoAcquisti, Number(r.scortaSicurezza)||0, Number(r.puntoRiordino)||0, r.teorica]),
+    'Giacenza proiettata = effettiva + in entrata − in uscita.');
+}
+
+function stampaRichiesteAcquisto() {
+  stampaElenco('ME5A – Elenco richieste d\'acquisto', `${richiesteAcquisto.length} richieste`,
+    [{label:'N. richiesta'},{label:'Materiale'},{label:'Quantità',num:1},{label:'Data necessità'},{label:'Origine'},{label:'Stato'},{label:'Creato da'},{label:'Creato il'}],
+    richiesteAcquisto.map(r => [r.numero, materialeLabel(r.materiale), r.quantita, r.dataRichiesta, r.origine, r.stato, r.creatoDa, r.creatoIl]));
+}
+
+// Righe d'ordine con quantità ricevuta e residuo (per ME2N)
+function righeOrdiniPerElenco(soloAperte) {
+  const out = [];
+  ordiniAcquisto.forEach(o => (o.righe || []).forEach(r => {
+    if (r._rimossa) return;
+    const ric = rigaQtaRicevuta(r), res = Math.max(0, Number(r.quantita) - ric);
+    if (soloAperte && res <= 0) return;
+    out.push({ o, r, ric, res, stato: res <= 0 ? 'ricevuto' : (ric > 0 ? 'parziale' : 'aperto') });
+  }));
+  return out;
+}
+
+function stampaElencoOrdini(soloAperte) {
+  const righe = righeOrdiniPerElenco(soloAperte);
+  stampaElenco(soloAperte ? 'ME2N – Ordini d\'acquisto aperti (da consegnare)' : 'ME2N – Ordini d\'acquisto', `${new Set(righe.map(x => x.o.numero)).size} ordini, ${righe.length} righe`,
+    [{label:'Ordine'},{label:'Fornitore'},{label:'Materiale'},{label:'Ordinata',num:1},{label:'Ricevuta',num:1},{label:'Da ricevere',num:1},{label:'Consegna prevista'},{label:'Stato'}],
+    righe.map(x => [x.o.numero, fornitoreLabel(x.o.fornitore), materialeLabel(x.r.materiale), x.r.quantita, x.ric, x.res, x.r.dataConsegna, x.stato]));
+}
+
+function stampaFornitore(codice) {
+  const f = fornitori.find(x => x.codice === codice); if (!f) return;
+  const mats = fornitoriMateriale.filter(a => a.fornitore === codice).map(a => materialeLabel(a.materiale));
+  stampaDocumento(`
+    <h2 style="margin:0 0 12px 0;">XK03 – Anagrafica fornitore ${_h(f.codice)}</h2>
+    <table style="font-size:13px; border-collapse:collapse;">
+      ${[['Codice fornitore',f.codice],['Ragione sociale',f.ragioneSociale],['Indirizzo',f.indirizzo],['Città',f.citta],['Partita IVA',f.piva],['Creato da',f.creatoDa],['Creato il',f.creatoIl],['Materiali associati',mats.join(', ') || '-']]
+        .map(([k,v]) => `<tr><td style="padding:4px 16px 4px 0; color:#555;">${k}</td><td style="padding:4px 0;"><strong>${_h(v || '-')}</strong></td></tr>`).join('')}
+    </table>`);
+}
+
+function stampaMateriale(codice) {
+  const m = materiali.find(x => x.codice === codice); if (!m) return;
+  const forn = fornitoriMateriale.filter(a => a.materiale === codice).map(a => fornitoreLabel(a.fornitore));
+  const campi = [['Codice materiale',m.codice],['Descrizione',m.descrizione],['Tipo',tipoLabel(m.tipo)],['Unità di misura',m.um],
+    ['Giacenza attuale',getGiacenza(m.codice)],['Scorta di sicurezza',m.scortaSicurezza||0],['Punto di riordino',m.puntoRiordino||0],['Scorta minima',m.scortaMinima||0],
+    ['Tempo di consegna (gg)',m.tempoConsegna||0],['Tipo MRP',acquistabile(m)?(m.tipoMRP||'PD'):'-'],['Politica di lotto',acquistabile(m)?(m.politicaLotto||'EX'):'-'],
+    ['Fornitori associati',forn.join(', ') || '-'],['Creato da',m.creatoDa],['Creato il',m.creatoIl]];
+  stampaDocumento(`
+    <h2 style="margin:0 0 12px 0;">MM03 – Anagrafica materiale ${_h(m.codice)}</h2>
+    <table style="font-size:13px; border-collapse:collapse;">
+      ${campi.map(([k,v]) => `<tr><td style="padding:4px 16px 4px 0; color:#555;">${k}</td><td style="padding:4px 0;"><strong>${_h(v === '' || v == null ? '-' : v)}</strong></td></tr>`).join('')}
+    </table>`);
+}
+
+// ============ ME2N (elenco ordini d'acquisto, come SAP con selezione "da consegnare") ============
+let filtroME2N = { soloAperte: true };
+function renderME2N(el) {
+  const righe = righeOrdiniPerElenco(filtroME2N.soloAperte);
+  el.innerHTML = `
+    <div class="actionrow"><button class="actionbtn" id="stampa-me2n">🖶 Stampa elenco</button></div>
+    <div class="formwrap" style="padding-bottom:0;">
+      <label style="font-size:12px;"><input type="checkbox" id="f-me2n-aperte" ${filtroME2N.soloAperte?'checked':''}> Solo righe da consegnare (aperte o ricevute in parte)</label>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Ordine</th><th>Fornitore</th><th>Materiale</th><th>Ordinata</th><th>Ricevuta</th><th>Da ricevere</th><th>Consegna prevista</th><th>Stato</th><th>Creato da</th><th>Stampa</th></tr></thead>
+        <tbody>${righe.length === 0 ? '<tr><td colspan="10" style="text-align:center;color:#9a9a8f;padding:16px;">Nessun ordine.</td></tr>' :
+          righe.map(x => `<tr><td>${x.o.numero}</td><td>${fornitoreLabel(x.o.fornitore)}</td><td>${materialeLabel(x.r.materiale)}</td><td>${x.r.quantita}</td><td>${x.ric}</td><td><strong>${x.res}</strong></td><td>${x.r.dataConsegna}</td><td>${x.stato === 'parziale' ? `parziale (${x.ric}/${x.r.quantita})` : x.stato}</td><td>${x.o.creatoDa}</td><td><button class="actionbtn stampa-oa-me2n" data-numero="${x.o.numero}" style="padding:2px 8px;">🖶 ordine</button></td></tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  document.getElementById('f-me2n-aperte').addEventListener('change', e => { filtroME2N.soloAperte = e.target.checked; renderScreenContent(); });
+  document.getElementById('stampa-me2n').addEventListener('click', () => stampaElencoOrdini(filtroME2N.soloAperte));
+  document.querySelectorAll('.stampa-oa-me2n').forEach(b => b.addEventListener('click', () => stampaOrdineAcquisto(b.dataset.numero)));
 }
 
 function stampaOrdineProduzione(numero) {
@@ -5341,7 +5444,7 @@ function renderZMR01(el) {
 function renderME51N(el) {
   const materiePrime = materiali.filter(m => acquistabile(m));
   el.innerHTML = `
-    <div class="actionrow"><button class="actionbtn" id="save-pr">✔ Salva richiesta d'acquisto</button></div>
+    <div class="actionrow"><button class="actionbtn" id="save-pr">✔ Salva richiesta d'acquisto</button> <button class="actionbtn" id="stampa-pr">🖶 Stampa elenco richieste</button></div>
     <div class="formwrap">
       <div class="formgrid">
         <label>Materia prima</label>
@@ -5382,6 +5485,7 @@ function renderME51N(el) {
     draftPR.materiale = valore;
     renderScreenContent();
   });
+  document.getElementById('stampa-pr').addEventListener('click', () => stampaRichiesteAcquisto());
   document.getElementById('f-qta').addEventListener('input', e => draftPR.quantita = e.target.value);
   document.getElementById('f-data').addEventListener('input', e => draftPR.dataRichiesta = e.target.value);
   document.getElementById('save-pr').addEventListener('click', () => withGuard(async () => {
@@ -5895,7 +5999,7 @@ function renderMMBE(el) {
   const etichette = { codice:'', descrizione:'', tipo:'', um:'', totale:'text-align:center;', inArrivoAcquisti:'text-align:center;', inArrivoProduzione:'text-align:center;', inUscitaProduzione:'text-align:center;', inUscitaVendite:'text-align:center;', teorica:'text-align:center;' };
 
   el.innerHTML = `
-    <div class="actionrow"><button class="actionbtn" id="export-mmbe">📥 Scarica report (Excel/CSV)</button></div>
+    <div class="actionrow"><button class="actionbtn" id="export-mmbe">📥 Scarica report (Excel/CSV)</button> <button class="actionbtn" id="stampa-mmbe">🖶 Stampa situazione giacenze</button></div>
     <div class="formwrap" style="padding-bottom:0;">
       <div class="formgrid" style="max-width:420px;">
         <label>Ricerca codice/descrizione</label>
@@ -5945,6 +6049,7 @@ function renderMMBE(el) {
       renderScreenContent();
     });
   });
+  document.getElementById('stampa-mmbe').addEventListener('click', () => stampaSituazioneGiacenze(righe));
   document.getElementById('export-mmbe').addEventListener('click', () => {
     const intestazioni = ['Stato','Codice','Descrizione','Tipo','UM','Effettiva','In entrata (acquisti)','In entrata (produzione)','In uscita (produzione)','In uscita (vendite)','Giacenza proiettata'];
     const righeCSV = righe.map(r => {
@@ -7081,11 +7186,12 @@ function renderMM03(el) {
         <thead><tr>${colonne.map(c => `<th class="mm03-sort-th" data-campo="${c.campo}" style="cursor:pointer; user-select:none;" title="Clicca per ordinare">${c.label}${sortMM03.campo===c.campo ? (sortMM03.asc?' ▲':' ▼') : ''}</th>`).join('')}<th>Azioni</th></tr></thead>
         <tbody>
           ${elenco.length === 0 ? `<tr><td colspan="${colonne.length+1}" style="text-align:center; color:#9a9a8f; padding:16px;">Nessun materiale in anagrafica. Usa MM01 per crearne uno.</td></tr>` :
-            elenco.map(m => `<tr><td>${m.codice}</td><td>${m.descrizione}</td><td>${tipoLabel(m.tipo)}</td><td>${m.um}</td><td>${getGiacenza(m.codice)}</td><td>${m.gruppoProdotti||'-'}</td><td>${acquistabile(m)?(m.pianificatore||'-'):'-'}</td><td>${acquistabile(m)?(m.tipoMRP||'PD'):'-'}</td><td>${acquistabile(m)?(m.politicaLotto||'EX'):'-'}</td><td>${m.creatoDa}</td><td>${m.creatoIl}</td><td>${deleteActionCell('mat-'+m.codice, materialeInUso(m.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}
+            elenco.map(m => `<tr><td>${m.codice}</td><td>${m.descrizione}</td><td>${tipoLabel(m.tipo)}</td><td>${m.um}</td><td>${getGiacenza(m.codice)}</td><td>${m.gruppoProdotti||'-'}</td><td>${acquistabile(m)?(m.pianificatore||'-'):'-'}</td><td>${acquistabile(m)?(m.tipoMRP||'PD'):'-'}</td><td>${acquistabile(m)?(m.politicaLotto||'EX'):'-'}</td><td>${m.creatoDa}</td><td>${m.creatoIl}</td><td><button class="actionbtn stampa-mat" data-codice="${_h(m.codice)}" style="padding:2px 8px;">🖶</button> ${deleteActionCell('mat-'+m.codice, materialeInUso(m.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}
         </tbody>
       </table>
     </div>
   `;
+  document.querySelectorAll('.stampa-mat').forEach(b => b.addEventListener('click', () => stampaMateriale(b.dataset.codice)));
   document.querySelectorAll('.mm03-sort-th').forEach(th => {
     th.addEventListener('click', () => {
       if (sortMM03.campo === th.dataset.campo) sortMM03.asc = !sortMM03.asc;
@@ -7134,11 +7240,12 @@ function renderXK01(el) {
     <div class="tablewrap">
       <table>
         <thead><tr><th>Codice</th><th>Ragione sociale</th><th>Indirizzo</th><th>Città</th><th>P.IVA</th><th>Creato da</th><th>Azioni</th></tr></thead>
-        <tbody>${fornitori.map(f => `<tr><td>${f.codice}</td><td>${f.ragioneSociale}</td><td>${f.indirizzo||''}</td><td>${f.citta}</td><td>${f.piva||''}</td><td>${f.creatoDa}</td><td>${deleteActionCell('for-'+f.codice, fornitoreInUso(f.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}</tbody>
+        <tbody>${fornitori.map(f => `<tr><td>${f.codice}</td><td>${f.ragioneSociale}</td><td>${f.indirizzo||''}</td><td>${f.citta}</td><td>${f.piva||''}</td><td>${f.creatoDa}</td><td><button class="actionbtn stampa-forn" data-codice="${_h(f.codice)}" style="padding:2px 8px;">🖶</button> ${deleteActionCell('for-'+f.codice, fornitoreInUso(f.codice) ? 'in uso, non eliminabile' : null)}</td></tr>`).join('')}</tbody>
       </table>
     </div>
   `;
   attachSapTabsListeners(tab => { xk01TabAttivo = tab; renderScreenContent(); });
+  document.querySelectorAll('.stampa-forn').forEach(b => b.addEventListener('click', () => stampaFornitore(b.dataset.codice)));
   attachDeleteBaseListeners();
   document.querySelectorAll('.confirm-delete-yes').forEach(el => {
     el.addEventListener('click', () => withGuard(async () => {
