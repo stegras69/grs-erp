@@ -7551,6 +7551,7 @@ async function boot(nomeGiaVerificato) {
   movimentazioni = await loadList('movimentazioni');
   erroriMovimenti = await loadList('erroriMovimenti');
   preferiti = await loadList('preferiti', false);
+  try { negozioAttivo = !!(await leggiImpostazioniCorso(currentCorso)).negozio; } catch (e) { negozioAttivo = false; }
 
   const { out } = normalizzaOrdiniVendita(ordiniVendita);
   ordiniVendita = out; // normalizzazione solo in memoria: i vecchi formati restano leggibili senza riscrivere lo storage
