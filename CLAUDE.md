@@ -24,8 +24,9 @@ Simulatore ERP in stile SAP usato da Stefano (formatore) nei corsi. Lingua: **it
   (2) ambiente cloud **grs-erp**, che consente l'host `zpnwqybvsowzqycesnlc.supabase.co`: REST con la chiave pubblica di
   index.html (permessi da corsista: lettura, RPC `aggiungi_record` per record/patch SG, niente cancellazioni né storico).
 - `supabase/sicurezza.sql`: protezione lato server **già applicata** (vedi sotto).
-- `.github/workflows/segnale-di-vita.yml`: ogni 3 giorni una lettura dal database, perché nel piano gratuito Supabase
-  mette in pausa il progetto dopo ~7 giorni senza attività (successo il 12/11/2026). Se fallisce, GitHub manda un'email.
+- `.github/workflows/segnale-di-vita.yml`: **ogni giorno** una lettura + l'upsert della chiave `corso_SEGNALEDIVITA::battito`
+  (dal 28/12/2026: una lettura ogni 3 giorni non bastava, Supabase ha mandato un nuovo preavviso di pausa). Nel piano gratuito
+  Supabase mette in pausa il progetto dopo ~7 giorni senza attività (successo il 12/11/2026). Se fallisce, GitHub manda un'email.
 - Non caricare mai versioni locali vecchie (es. `supabase-prova.html`, commit `3dc6734` del branch `sap-like`) al posto
   di `index.html`: cancellerebbero pannello docente, sicurezza e correzioni successive.
 
